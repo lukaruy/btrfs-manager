@@ -64,6 +64,11 @@ mount_root() {
 }
 
 unmount_all() {
+    for d in "$MNT"/@*; do
+        [ -d "$d" ] || continue
+        mountpoint -q "$d/var/cache" && sudo umount "$d/var/cache" 2>/dev/null || true
+        mountpoint -q "$d/boot" && sudo umount "$d/boot" 2>/dev/null || true
+    done
     if mountpoint -q "$EFI_MNT"; then
         sudo umount "$EFI_MNT" 2>/dev/null || true
     fi
@@ -294,7 +299,25 @@ get_all_envs() {
             @|@home|@home_*|@data|@backups|@cache|@cache_*|@log|@log_*|@root|@root_*|@srv|@srv_*|@tmp|@tmp_*)
                 continue
                 ;;
-            *)
+            sync-kernels)
+        MODE="${2:-full}"
+        mount_root
+        CONF=$(get_limine_conf)
+        EFI_DIR=$(dirname "$CONF")
+        for sub in "@" $(get_all_envs | sed "s/^/@/"); do
+            echo "=== Синхронизация $sub ==="
+            sudo mount --bind "$EFI_DIR" "$MNT/$sub/boot"
+            [ -d "$MNT/@cache" ] && sudo mount --bind "$MNT/@cache" "$MNT/$sub/var/cache"
+            [ "$MODE" != "--rebuild-only" ] && sudo arch-chroot "$MNT/$sub" pacman -Syu --noconfirm
+            sudo arch-chroot "$MNT/$sub" mkinitcpio -P
+            [ -d "$MNT/@cache" ] && sudo umount "$MNT/$sub/var/cache"
+            sudo umount "$MNT/$sub/boot"
+        done
+        sudo sed -i -E "/(module_path:|path:)/ s/#[a-f0-9]+//g" "$CONF"
+        echo "Готово: все окружения синхронизированы с ядром."
+        ;;
+
+    *)
                 echo "${name#@}"
                 ;;
         esac
