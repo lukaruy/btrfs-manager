@@ -11,10 +11,10 @@ BASE_ENVS=(
 
 ISOLATED_SYS_SUBVOLS=("root")
 
-DISK="/dev/sdb6"
-UUID="bbcf6cbb-e6b3-4755-9913-fb1c181d9d4b"
-EFI_DISK="/dev/sdb5"
-BOOTLOADER="Limine"
+DISK=""
+UUID=""
+EFI_DISK=""
+BOOTLOADER=""
 
 find_btrfs_disk() {
   local root_src
