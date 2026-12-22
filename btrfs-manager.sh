@@ -6,6 +6,7 @@ EFI_MNT="/mnt/efi_admin"
 
 BASE_ENVS=(
   "angelos:AngelOS"
+  "gaming:Gaming"
 )
 
 ISOLATED_SYS_SUBVOLS=("root")
@@ -228,7 +229,7 @@ add_limine_entry() {
   local conf
   conf=$(get_limine_conf)
 
-  if sudo grep -q "rootflags=subvol=/@$env " "$conf"; then
+  if sudo grep -qE "rootflags=subvol=/@$env([ ,]|$)" "$conf"; then
     echo "Запись для @$env уже есть в $conf"
     return
   fi
@@ -255,6 +256,9 @@ for line in text.splitlines():
             lines.append('        ' + clean_line)
 
 block = '\n'.join(lines).replace('rootflags=subvol=/@', 'rootflags=subvol=/@$env')
+if not lines:
+    raise SystemExit('Ошибка: блок //linux-cachyos не найден в limine.conf, запись не добавлена')
+
 new_entry = f'    //CachyOS ($title)\n{block}\n\n'
 
 if '/+4 Environments' in text:
@@ -296,7 +300,7 @@ skip = False
 for i, line in enumerate(lines):
     if line.strip().startswith('//CachyOS ('):
         block_text = ''.join(lines[i:i+7])
-        if f'rootflags=subvol=/@${env} ' in block_text:
+        if __import__('re').search(r'rootflags=subvol=/@${env}(?=[ ,]|$)', block_text, 8):
             skip = True
             continue
     if skip:
@@ -341,8 +345,15 @@ add_systemd_boot_entry() {
     exit 1
   fi
 
+  # разделитель # : символ | занят внутри регулярного выражения
+  local safe_title
+  safe_title=$(printf '%s' "$title" | sed 's/[\\&#]/\\&/g')
   sudo cp "$base_entry" "$target_file"
-  sudo sed -i -E "s#^title .*#title CachyOS ($title)#; s#rootflags=subvol=/@([ ,]|$)#rootflags=subvol=/@${env}\1#g" "$target_file"
+  if ! sudo sed -i -E "s#^title .*#title CachyOS ($safe_title)#; s#rootflags=subvol=/@([ ,]|$)#rootflags=subvol=/@${env}\1#g" "$target_file"; then
+    sudo rm -f "$target_file"
+    echo "Ошибка: не удалось создать запись для @$env"
+    exit 1
+  fi
   echo "Запись 'CachyOS ($title)' создана в $target_file"
 }
 
@@ -365,6 +376,67 @@ remove_systemd_boot_entry() {
       fi
     done
   fi
+}
+
+rebuild_systemd_boot_entries() {
+  local entries_dir env item f title
+  entries_dir="$(get_efi_dir)/loader/entries"
+
+  # Без базовой записи восстановить нечего: проверяем до удаления
+  if ! sudo grep -rqE "rootflags=subvol=/@([ ,]|$)" "$entries_dir"; then
+    echo "Ошибка: базовая запись с rootflags=subvol=/@ не найдена в $entries_dir. Ничего не удалено."
+    exit 1
+  fi
+
+  for env in $(get_all_envs); do
+    # пропускаем подтома, которые не являются системами
+    [ -f "$MNT/@$env/etc/fstab" ] || continue
+
+    # сохраняем прежнее название из меню загрузчика
+    title=""
+    f="$entries_dir/cachyos-${env}.conf"
+    if sudo test -f "$f"; then
+      title=$(sudo sed -n -E 's/^title CachyOS \((.*)\)$/\1/p' "$f")
+    fi
+    if [ -z "$title" ]; then
+      title="$env"
+      for item in "${BASE_ENVS[@]}"; do
+        [ "${item%%:*}" = "$env" ] && title="${item##*:}"
+      done
+    fi
+
+    remove_systemd_boot_entry "$env"
+    add_systemd_boot_entry "$env" "$title"
+  done
+}
+
+rebuild_limine_entries() {
+  local conf env item title
+  conf=$(get_limine_conf)
+
+  if ! sudo grep -qE "^[[:space:]]*//linux-cachyos[[:space:]]*$" "$conf"; then
+    echo "Ошибка: блок //linux-cachyos не найден в $conf. Ничего не изменено."
+    exit 1
+  fi
+
+  for env in $(get_all_envs); do
+    [ -f "$MNT/@$env/etc/fstab" ] || continue
+
+    title=$(sudo awk -v re="rootflags=subvol=/@${env}([ ,]|$)" '
+      /^[[:space:]]*\/\/CachyOS \(/ { t = $0; sub(/^[^(]*\(/, "", t); sub(/\)[[:space:]]*$/, "", t); next }
+      /^[[:space:]]*\/(\/|\+)/ { t = "" }
+      t != "" && $0 ~ re { print t; exit }
+    ' "$conf")
+    if [ -z "$title" ]; then
+      title="$env"
+      for item in "${BASE_ENVS[@]}"; do
+        [ "${item%%:*}" = "$env" ] && title="${item##*:}"
+      done
+    fi
+
+    remove_limine_entry "$env"
+    add_limine_entry "$env" "$title"
+  done
 }
 
 add_boot_entry() {
@@ -661,6 +733,15 @@ main_menu() {
 }
 
 case "$1" in
+add | reset | remove)
+  if [[ "$2" =~ ^(base|data|backups|cache|snapshots|swap|pkg|home|root|srv|tmp|log)(_.*)?$ || "$2" == @* || "$2" == */* ]]; then
+    echo "Ошибка: '$2' — служебное имя, это не окружение."
+    exit 1
+  fi
+  ;;
+esac
+
+case "$1" in
 "" | menu)
   main_menu
   ;;
@@ -748,18 +829,10 @@ rebuild-boot | rebuild-limine)
   mount_root
   detect_bootloader
   if [ "$BOOTLOADER" = "limine" ]; then
-    CONF=$(get_limine_conf)
-    if sudo test -f "${CONF}.bak"; then
-      sudo cp "${CONF}.bak" "$CONF"
-    fi
+    rebuild_limine_entries
   else
-    for env in $(get_all_envs); do
-      remove_systemd_boot_entry "$env"
-    done
+    rebuild_systemd_boot_entries
   fi
-  for item in "${BASE_ENVS[@]}"; do
-    add_boot_entry "${item%%:*}" "${item##*:}"
-  done
   echo "=== ПРОВЕРКА ЗАГРУЗЧИКА ($BOOTLOADER) ==="
   if [ "$BOOTLOADER" = "limine" ]; then
     sudo tail -n 45 "$(get_limine_conf)"
@@ -916,8 +989,23 @@ sync)
   MODE="${2:-full}"
   mount_root
   detect_bootloader
+  if awk '$1 !~ /^#/ && ($2 == "/boot/efi" || $2 == "/efi") {f=1} END {exit !f}' "$MNT/@/etc/fstab"; then
+    echo "Ошибка: EFI-раздел смонтирован не в /boot. sync для такой схемы не подходит."
+    exit 1
+  fi
+  if [ "$MODE" = "--rebuild-only" ]; then
+    VERSIONS=$(for sub in "@" $(get_all_envs | sed "s/^/@/"); do
+      [ -f "$MNT/$sub/etc/fstab" ] && ls "$MNT/$sub/usr/lib/modules" | tr '\n' ' ' && echo
+    done | sort -u | wc -l)
+    if [ "$VERSIONS" -gt 1 ]; then
+      echo "Ошибка: в окружениях разные версии ядер, а EFI-раздел общий."
+      echo "  Выполните полный sync (с обновлением пакетов)."
+      exit 1
+    fi
+  fi
   EFI_DIR=$(get_efi_dir)
   for sub in "@" $(get_all_envs | sed "s/^/@/"); do
+    [ -f "$MNT/$sub/etc/fstab" ] || continue
     echo "=== Синхронизация $sub ==="
     sudo mount --bind "$EFI_DIR" "$MNT/$sub/boot"
     [ -d "$MNT/@cache" ] && sudo mount --bind "$MNT/@cache" "$MNT/$sub/var/cache"
