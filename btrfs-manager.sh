@@ -229,7 +229,7 @@ add_limine_entry() {
   local conf
   conf=$(get_limine_conf)
 
-  if grep -q "rootflags=subvol=/@$env " "$conf"; then
+  if sudo grep -q "rootflags=subvol=/@$env " "$conf"; then
     echo "Запись для @$env уже есть в $conf"
     return
   fi
@@ -323,16 +323,15 @@ add_systemd_boot_entry() {
   local entries_dir="$efi_dir/loader/entries"
   local target_file="$entries_dir/cachyos-${env}.conf"
 
-  if [ -f "$target_file" ]; then
+  if sudo test -f "$target_file"; then
     echo "Запись для @$env уже есть в $target_file"
     return
   fi
 
   local base_entry=""
   local f
-  for f in "$entries_dir"/*.conf; do
-    [ -f "$f" ] || continue
-    if grep -qE "rootflags=subvol=/@([ ,]|$)" "$f"; then
+  for f in $(sudo find "$entries_dir" -maxdepth 1 -name '*.conf' | sort); do
+    if sudo grep -qE "rootflags=subvol=/@([ ,]|$)" "$f"; then
       base_entry="$f"
       break
     fi
@@ -355,14 +354,13 @@ remove_systemd_boot_entry() {
   local entries_dir="$efi_dir/loader/entries"
   local target_file="$entries_dir/cachyos-${env}.conf"
 
-  if [ -f "$target_file" ]; then
+  if sudo test -f "$target_file"; then
     sudo rm -f "$target_file"
     echo "Файл записи $target_file удалён."
   else
     local f
-    for f in "$entries_dir"/*.conf; do
-      [ -f "$f" ] || continue
-      if grep -qE "rootflags=subvol=/@${env}([ ,]|$)" "$f"; then
+    for f in $(sudo find "$entries_dir" -maxdepth 1 -name '*.conf' | sort); do
+      if sudo grep -qE "rootflags=subvol=/@${env}([ ,]|$)" "$f"; then
         sudo rm -f "$f"
         echo "Файл записи $f удалён."
       fi
@@ -386,6 +384,19 @@ remove_boot_entry() {
   elif [ "$BOOTLOADER" = "systemd-boot" ]; then
     remove_systemd_boot_entry "$1"
   fi
+}
+
+warn_sdboot_manage() {
+  [ "$BOOTLOADER" = "systemd-boot" ] || return 0
+  local root conf
+  for root in "$MNT"/@ $(get_all_envs | sed "s|^|$MNT/@|"); do
+    conf="$root/etc/sdboot-manage.conf"
+    [ -f "$conf" ] || continue
+    if ! sudo grep -qE "^[[:space:]]*REMOVE_EXISTING=[\"']?no" "$conf"; then
+      echo "ВНИМАНИЕ: в ${root#$MNT/} sdboot-manage может удалить записи окружений."
+      echo "  Задайте REMOVE_EXISTING=\"no\" в /etc/sdboot-manage.conf этой системы."
+    fi
+  done
 }
 
 get_all_envs() {
@@ -672,11 +683,12 @@ init)
   sudo btrfs subvolume list "$MNT"
   echo "=== BOOTLOADER ($BOOTLOADER) ==="
   if [ "$BOOTLOADER" = "limine" ]; then
-    tail -n 45 "$(get_limine_conf)"
+    sudo tail -n 45 "$(get_limine_conf)"
   else
-    ls -la "$(get_efi_dir)/loader/entries"
+    sudo ls -la "$(get_efi_dir)/loader/entries"
   fi
   echo "Готово: окружения, @data, .snapshots и загрузчик ($BOOTLOADER) настроены (UUID: $UUID)."
+  warn_sdboot_manage
   ;;
 
 reset)
@@ -692,6 +704,16 @@ reset)
     exit 1
   fi
   mount_root
+  SRC_ROOT="@$SOURCE"
+  SRC_HOME="@home_$SOURCE"
+  if [ "$SOURCE" = "base" ]; then
+    SRC_ROOT="@"
+    SRC_HOME="@home"
+  fi
+  if [ "$SOURCE" = "$ENV" ] || [ ! -d "$MNT/$SRC_ROOT" ] || [ ! -d "$MNT/$SRC_HOME" ]; then
+    echo "Ошибка: источник '$SOURCE' не подходит. Ничего не удалено."
+    exit 1
+  fi
   delete_subvol_recursive "$MNT/@$ENV"
   delete_subvol_recursive "$MNT/@home_$ENV"
   for sub in "${ISOLATED_SYS_SUBVOLS[@]}"; do
@@ -728,7 +750,7 @@ rebuild-boot | rebuild-limine)
   detect_bootloader
   if [ "$BOOTLOADER" = "limine" ]; then
     CONF=$(get_limine_conf)
-    if [ -f "${CONF}.bak" ]; then
+    if sudo test -f "${CONF}.bak"; then
       sudo cp "${CONF}.bak" "$CONF"
     fi
   else
@@ -741,10 +763,11 @@ rebuild-boot | rebuild-limine)
   done
   echo "=== ПРОВЕРКА ЗАГРУЗЧИКА ($BOOTLOADER) ==="
   if [ "$BOOTLOADER" = "limine" ]; then
-    tail -n 45 "$(get_limine_conf)"
+    sudo tail -n 45 "$(get_limine_conf)"
   else
-    ls -la "$(get_efi_dir)/loader/entries"
+    sudo ls -la "$(get_efi_dir)/loader/entries"
   fi
+  warn_sdboot_manage
   ;;
 
 add)
@@ -759,6 +782,7 @@ add)
   create_env_subvols "$ENV" "$SOURCE"
   add_boot_entry "$ENV" "$TITLE"
   echo "Готово: окружение '@$ENV' (клон '$SOURCE') создано и добавлено в $BOOTLOADER."
+  warn_sdboot_manage
   ;;
 
 remove)
@@ -862,6 +886,11 @@ restore)
     exit 1
   fi
 
+  if [ ! -d "$MNT/@backups/$DATE/$HOME_SUB" ]; then
+    echo "Ошибка: снимок $DATE/$HOME_SUB не найден! Ничего не удалено."
+    exit 1
+  fi
+
   delete_subvol_recursive "$MNT/$ROOT_SUB"
   delete_subvol_recursive "$MNT/$HOME_SUB"
 
@@ -903,6 +932,7 @@ sync)
     sudo sed -i -E "/(module_path:|path:)/ s/#[a-f0-9]+//g" "$CONF"
   fi
   echo "Готово: все окружения синхронизированы с ядром ($BOOTLOADER)."
+  warn_sdboot_manage
   ;;
 
 *)
