@@ -6,7 +6,6 @@ EFI_MNT="/mnt/efi_admin"
 
 BASE_ENVS=(
   "angelos:AngelOS"
-  "gaming:Gaming"
 )
 
 ISOLATED_SYS_SUBVOLS=("root")
@@ -343,7 +342,7 @@ add_systemd_boot_entry() {
   fi
 
   sudo cp "$base_entry" "$target_file"
-  sudo sed -i -E "s|^title .*|title CachyOS ($title)|; s|rootflags=subvol=/@([ ,]|$)|rootflags=subvol=/@${env}\1|g" "$target_file"
+  sudo sed -i -E "s#^title .*#title CachyOS ($title)#; s#rootflags=subvol=/@([ ,]|$)#rootflags=subvol=/@${env}\1#g" "$target_file"
   echo "Запись 'CachyOS ($title)' создана в $target_file"
 }
 
