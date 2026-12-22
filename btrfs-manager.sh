@@ -429,7 +429,186 @@ backup_single_target() {
   fi
 }
 
+# ---------- Интерактивное меню ----------
+
+ask() {
+  read -rp "$1" ANSWER || exit 0
+}
+
+confirm() {
+  ask "$1 [y/N]: "
+  [[ "$ANSWER" =~ ^([yY]|[дД])$ ]]
+}
+
+# choose "Заголовок" вариант...  -> результат в CHOICE, 1 = назад
+choose() {
+  local header="$1" i
+  shift
+  if [ $# -eq 0 ]; then
+    echo "Выбирать не из чего."
+    return 1
+  fi
+  local items=("$@")
+  while true; do
+    echo
+    echo "$header"
+    for i in "${!items[@]}"; do
+      echo "  $((i + 1))) ${items[$i]}"
+    done
+    echo "  0) Назад"
+    ask "Номер: "
+    [ "$ANSWER" = "0" ] && return 1
+    if [[ "$ANSWER" =~ ^[1-9][0-9]*$ ]] && [ "$ANSWER" -le "${#items[@]}" ]; then
+      CHOICE="${items[$((ANSWER - 1))]}"
+      return 0
+    fi
+    echo "Неверный номер."
+  done
+}
+
+# Списки читаем и сразу размонтируем: команда запускается отдельным процессом
+load_lists() {
+  mount_root
+  ENVS=($(get_all_envs))
+  SNAPS=()
+  local d
+  for d in "$MNT/@backups"/*; do
+    [ -d "$d" ] && SNAPS+=("$(basename "$d")")
+  done
+  unmount_all
+}
+
+load_snap_targets() {
+  mount_root
+  TARGETS=()
+  local d name
+  for d in "$MNT/@backups/$1"/@*; do
+    [ -d "$d" ] || continue
+    name=$(basename "$d")
+    case "$name" in
+    @) TARGETS+=("base") ;;
+    @home | @home_* | @root | @root_* | @srv | @srv_* | @tmp | @tmp_* | @log | @log_*) ;;
+    *) TARGETS+=("${name#@}") ;;
+    esac
+  done
+  unmount_all
+}
+
+run_cmd() {
+  echo
+  bash "$0" "$@" || echo "Команда завершилась с ошибкой."
+  ask "Нажмите Enter, чтобы вернуться в меню..."
+}
+
+menu_add() {
+  local name title
+  ask "Имя подтома (латиница, цифры, - _; пусто = назад): "
+  name="$ANSWER"
+  [ -z "$name" ] && return
+  if ! [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || [[ "$name" =~ ^(base|data|backups|cache|home|root|srv|tmp|log)(_.*)?$ ]]; then
+    ask "Недопустимое имя. Нажмите Enter..."
+    return
+  fi
+  ask "Название в меню загрузчика [$name]: "
+  title="${ANSWER:-$name}"
+  if [[ "$title" == *[\'\"\\\|\&\$\{\}]* ]]; then
+    ask "Название без кавычек и спецсимволов. Нажмите Enter..."
+    return
+  fi
+  load_lists
+  choose "Откуда клонировать?" base "${ENVS[@]}" || return 0
+  run_cmd add "$name" "$title" "$CHOICE"
+}
+
+menu_reset() {
+  local env
+  load_lists
+  choose "Какое окружение сбросить?" "${ENVS[@]}" || return 0
+  env="$CHOICE"
+  choose "Из какого источника?" base "${ENVS[@]}" || return 0
+  if [ "$CHOICE" = "$env" ]; then
+    ask "Источник совпадает с целью: так окружение будет потеряно. Нажмите Enter..."
+    return
+  fi
+  confirm "Все данные @$env и @home_$env будут удалены. Продолжить?" || return 0
+  run_cmd reset "$env" "$CHOICE"
+}
+
+menu_remove() {
+  load_lists
+  choose "Какое окружение удалить?" "${ENVS[@]}" || return 0
+  confirm "Удалить '@$CHOICE' со всеми подтомами безвозвратно?" || return 0
+  run_cmd remove "$CHOICE"
+}
+
+menu_backup() {
+  load_lists
+  choose "Что сохранить?" "всё" base "${ENVS[@]}" || return 0
+  if [ "$CHOICE" = "всё" ]; then
+    run_cmd backup
+  else
+    run_cmd backup "$CHOICE"
+  fi
+}
+
+menu_restore() {
+  local snap
+  load_lists
+  choose "Из какого снимка?" "${SNAPS[@]}" || return 0
+  snap="$CHOICE"
+  load_snap_targets "$snap"
+  choose "Что восстановить?" "${TARGETS[@]}" || return 0
+  confirm "Текущее состояние '$CHOICE' будет заменено снимком $snap. Продолжить?" || return 0
+  run_cmd restore "$snap" "$CHOICE"
+}
+
+main_menu() {
+  while true; do
+    clear 2>/dev/null || true
+    cat <<'MENU'
+=== Менеджер BTRFS: CachyOS / Arch ===
+
+   1) Список окружений и снимков
+   2) Добавить окружение
+   3) Сбросить окружение
+   4) Удалить окружение
+   5) Сделать резервный снимок
+   6) Восстановить из снимка
+   7) Обновить ядра во всех окружениях
+   8) Только пересобрать initramfs
+   9) Первичная разметка (init)
+  10) Разделить системные подтома
+  11) Исправить fstab
+  12) Пересобрать записи загрузчика
+  13) Исправить .snapshots
+
+   0) Выход
+MENU
+    ask "Номер: "
+    case "$ANSWER" in
+    1) run_cmd list ;;
+    2) menu_add ;;
+    3) menu_reset ;;
+    4) menu_remove ;;
+    5) menu_backup ;;
+    6) menu_restore ;;
+    7) confirm "Обновить пакеты во всех системах?" && run_cmd sync-kernels || true ;;
+    8) run_cmd sync-kernels --rebuild-only ;;
+    9) confirm "Запустить первичную разметку?" && run_cmd init || true ;;
+    10) confirm "Разделить системные подтома и переписать fstab?" && run_cmd split-sys || true ;;
+    11) run_cmd fix-fstab ;;
+    12) confirm "Записи загрузчика будут пересозданы. Продолжить?" && run_cmd rebuild-boot || true ;;
+    13) run_cmd fix ;;
+    0) exit 0 ;;
+    esac
+  done
+}
+
 case "$1" in
+"" | menu)
+  main_menu
+  ;;
+
 init)
   mount_root
   detect_bootloader
