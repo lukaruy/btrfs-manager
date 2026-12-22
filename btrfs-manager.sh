@@ -6,7 +6,6 @@ EFI_MNT="/mnt/efi_admin"
 
 BASE_ENVS=(
   "angelos:AngelOS"
-  "gaming:Gaming"
 )
 
 ISOLATED_SYS_SUBVOLS=("root")
