@@ -440,29 +440,80 @@ confirm() {
   [[ "$ANSWER" =~ ^([yY]|[дД])$ ]]
 }
 
+mouse_on() { printf '\e[?1000h\e[?1006h'; }
+mouse_off() { printf '\e[?1006l\e[?1000l'; }
+
 # choose "Заголовок" вариант...  -> результат в CHOICE, 1 = назад
+# Стрелки или колесо — выбор, Enter или клик — подтвердить, q / ← — назад
 choose() {
-  local header="$1" i
+  local header="$1" i key rest cur=0
   shift
   if [ $# -eq 0 ]; then
-    echo "Выбирать не из чего."
+    ask "Выбирать не из чего. Нажмите Enter..."
     return 1
   fi
   local items=("$@")
   while true; do
-    echo
+    clear 2>/dev/null || true
     echo "$header"
+    echo
     for i in "${!items[@]}"; do
-      echo "  $((i + 1))) ${items[$i]}"
+      if [ "$i" -eq "$cur" ]; then
+        printf ' \e[7m> %s \e[0m\n' "${items[$i]}"
+      else
+        printf '   %s\n' "${items[$i]}"
+      fi
     done
-    echo "  0) Назад"
-    ask "Номер: "
-    [ "$ANSWER" = "0" ] && return 1
-    if [[ "$ANSWER" =~ ^[1-9][0-9]*$ ]] && [ "$ANSWER" -le "${#items[@]}" ]; then
-      CHOICE="${items[$((ANSWER - 1))]}"
-      return 0
+    echo
+    echo "↑/↓/колесо — выбор, Enter/клик — ОК, ←/q — назад"
+    mouse_on
+
+    IFS= read -rsn1 key || { mouse_off; exit 0; }
+    if [ "$key" = $'\e' ]; then
+      rest=""
+      IFS= read -rsn2 -t 0.2 rest || true
+      key+="$rest"
     fi
-    echo "Неверный номер."
+
+    # Событие мыши (SGR): ESC [ < кнопка ; x ; y M|m
+    if [ "$key" = $'\e[<' ]; then
+      local ev="" ch="" btn x y row
+      while IFS= read -rsn1 -t 0.2 ch; do
+        ev+="$ch"
+        [[ "$ch" == [Mm] ]] && break
+      done
+      IFS=';' read -r btn x y <<<"${ev%[Mm]}"
+      case "$btn" in
+      64) key=$'\e[A' ;;
+      65) key=$'\e[B' ;;
+      0)
+        # строки: 1 — заголовок, 2 — пустая, с 3-й — пункты
+        row=$((y - 3))
+        if [[ "$ev" == *m ]] && [ "$row" -ge 0 ] && [ "$row" -lt "${#items[@]}" ]; then
+          cur=$row
+          key=""
+        else
+          continue
+        fi
+        ;;
+      *) continue ;;
+      esac
+    fi
+
+    case "$key" in
+    $'\e[A' | $'\eOA' | k) cur=$(((cur - 1 + ${#items[@]}) % ${#items[@]})) ;;
+    $'\e[B' | $'\eOB' | j) cur=$(((cur + 1) % ${#items[@]})) ;;
+    $'\e[D' | $'\eOD' | q)
+      mouse_off
+      return 1
+      ;;
+    "")
+      mouse_off
+      CHOICE="${items[$cur]}"
+      CHOICE_IDX=$cur
+      return 0
+      ;;
+    esac
   done
 }
 
@@ -563,29 +614,24 @@ menu_restore() {
 }
 
 main_menu() {
+  trap 'mouse_off; exit 130' INT TERM
   while true; do
-    clear 2>/dev/null || true
-    cat <<'MENU'
-=== Менеджер BTRFS: CachyOS / Arch ===
-
-   1) Список окружений и снимков
-   2) Добавить окружение
-   3) Сбросить окружение
-   4) Удалить окружение
-   5) Сделать резервный снимок
-   6) Восстановить из снимка
-   7) Обновить ядра во всех окружениях
-   8) Только пересобрать initramfs
-   9) Первичная разметка (init)
-  10) Разделить системные подтома
-  11) Исправить fstab
-  12) Пересобрать записи загрузчика
-  13) Исправить .snapshots
-
-   0) Выход
-MENU
-    ask "Номер: "
-    case "$ANSWER" in
+    choose "=== Менеджер BTRFS: CachyOS / Arch ===" \
+      "Список окружений и снимков" \
+      "Добавить окружение" \
+      "Сбросить окружение" \
+      "Удалить окружение" \
+      "Сделать резервный снимок" \
+      "Восстановить из снимка" \
+      "Обновить ядра во всех окружениях" \
+      "Только пересобрать initramfs" \
+      "Первичная разметка (init)" \
+      "Разделить системные подтома" \
+      "Исправить fstab" \
+      "Пересобрать записи загрузчика" \
+      "Исправить .snapshots" \
+      "Выход" || exit 0
+    case "$((CHOICE_IDX + 1))" in
     1) run_cmd list ;;
     2) menu_add ;;
     3) menu_reset ;;
@@ -599,7 +645,7 @@ MENU
     11) run_cmd fix-fstab ;;
     12) confirm "Записи загрузчика будут пересозданы. Продолжить?" && run_cmd rebuild-boot || true ;;
     13) run_cmd fix ;;
-    0) exit 0 ;;
+    14) exit 0 ;;
     esac
   done
 }
