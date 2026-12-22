@@ -623,8 +623,8 @@ main_menu() {
       "Удалить окружение" \
       "Сделать резервный снимок" \
       "Восстановить из снимка" \
-      "Обновить ядра во всех окружениях" \
-      "Только пересобрать initramfs" \
+      "Синхронизация с обновлением системы" \
+      "Синхронизация без обновления" \
       "Первичная разметка (init)" \
       "Разделить системные подтома" \
       "Исправить fstab" \
@@ -638,8 +638,8 @@ main_menu() {
     4) menu_remove ;;
     5) menu_backup ;;
     6) menu_restore ;;
-    7) confirm "Обновить пакеты во всех системах?" && run_cmd sync-kernels || true ;;
-    8) run_cmd sync-kernels --rebuild-only ;;
+    7) confirm "Обновить пакеты во всех системах?" && run_cmd sync || true ;;
+    8) run_cmd sync --rebuild-only ;;
     9) confirm "Запустить первичную разметку?" && run_cmd init || true ;;
     10) confirm "Разделить системные подтома и переписать fstab?" && run_cmd split-sys || true ;;
     11) run_cmd fix-fstab ;;
@@ -884,7 +884,7 @@ restore)
   echo "Готово: система '$TARGET' и её подтома восстановлены из снимка $DATE. Перезагрузитесь."
   ;;
 
-sync-kernels)
+sync)
   MODE="${2:-full}"
   mount_root
   detect_bootloader
@@ -918,6 +918,6 @@ sync-kernels)
   echo "  bash $0 backup [имя|base]                   - снимок всех окружений или одного выбранного в @backups"
   echo "  bash $0 list                                - показать диски, загрузчик, окружения и снимки"
   echo "  bash $0 restore <ДАТА_СНИМКА> <имя|base>    - откатить выбранное окружение со всеми его подтомами"
-  echo "  bash $0 sync-kernels [--rebuild-only]       - обновить ядра/модули во всех окружениях и очистить Limine"
+  echo "  bash $0 sync [--rebuild-only]       - обновить ядра/модули во всех окружениях и очистить Limine"
   ;;
 esac

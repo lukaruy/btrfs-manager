@@ -39,7 +39,7 @@ BTRFS (subvolid=5)
 - В `@/etc/fstab` должны быть записи с `UUID=` для `/` и `/boot` (или `/boot/efi`).
 - Загрузчик: **Limine** (`limine.conf` в `/boot` или `/boot/limine`) либо **systemd-boot** (`loader/entries`).
 - Пакеты: `btrfs-progs`, `util-linux`, `python3`, `sudo`, `awk`/`sed`/`grep`.
-- Для `sync-kernels`: `arch-install-scripts` (`arch-chroot`); внутри окружений — `pacman` и `mkinitcpio`.
+- Для `sync`: `arch-install-scripts` (`arch-chroot`); внутри окружений — `pacman` и `mkinitcpio`.
 - Запускать от обычного пользователя с правами `sudo`.
 
 ## Настройка
@@ -108,7 +108,7 @@ bash btrfs-manager.sh
 | `fix-fstab` | Исправить UUID и `subvol=` в `fstab` всех окружений, добавить монтирование `/data`. |
 | `fix` | Создать или исправить подтом `.snapshots` во всех окружениях. |
 | `rebuild-boot` | Пересобрать записи загрузчика для окружений из `BASE_ENVS` (алиас: `rebuild-limine`). |
-| `sync-kernels [--rebuild-only]` | В `@` и каждом окружении выполнить `pacman -Syu` и `mkinitcpio -P`; с `--rebuild-only` пропустить обновление пакетов. |
+| `sync [--rebuild-only]` | В `@` и каждом окружении выполнить `pacman -Syu` и `mkinitcpio -P`; с `--rebuild-only` пропустить обновление пакетов. |
 
 ### Примеры
 
@@ -131,9 +131,9 @@ bash btrfs-manager.sh backup base
 bash btrfs-manager.sh list
 bash btrfs-manager.sh restore 2026-12-19_14-30 gaming
 
-# Обновить ядра во всех окружениях
-bash btrfs-manager.sh sync-kernels
-bash btrfs-manager.sh sync-kernels --rebuild-only
+# Синхронизация с обновлением системы
+bash btrfs-manager.sh sync
+bash btrfs-manager.sh sync --rebuild-only
 ```
 
 Снимки именуются `ГГГГ-ММ-ДД_ЧЧ-ММ` (для одного окружения — `ГГГГ-ММ-ДД_ЧЧ-ММ_<имя>`); если такое имя уже занято, добавляется суффикс с секундами.
@@ -151,7 +151,7 @@ bash btrfs-manager.sh sync-kernels --rebuild-only
 - **Limine.** Шаблоном служит блок `//linux-cachyos` в `limine.conf`: из него копируются строки `protocol`, `module_path`, `path`, `cmdline`, а `rootflags=subvol=/@` заменяется на `rootflags=subvol=/@<env>`. Новый пункт попадает в секцию `/+4 Environments` (или `/+Environments`) перед `/+Other systems and bootloaders`; если секции нет, она создаётся. Перед каждым изменением делается резервная копия `limine.conf.bak`.
 - **systemd-boot.** Берётся первая запись в `loader/entries` с `rootflags=subvol=/@`, копируется в `cachyos-<env>.conf`, в ней меняются `title` и `rootflags`.
 - Если `/boot` не смонтирован как отдельный раздел, EFI-раздел временно монтируется в `EFI_MNT`.
-- После `sync-kernels` для Limine из путей удаляются суффиксы `#<хеш>`.
+- После `sync` для Limine из путей удаляются суффиксы `#<хеш>`.
 
 ## Безопасность
 
