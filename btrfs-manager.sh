@@ -1,6 +1,8 @@
 #!/bin/bash
 set -e
 
+setfont cyr-sun16
+
 MNT="/mnt/btrfs_admin"
 EFI_MNT="/mnt/efi_admin"
 
