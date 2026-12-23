@@ -526,8 +526,14 @@ confirm() {
   [[ "$ANSWER" =~ ^([yY]|[дД])$ ]]
 }
 
-mouse_on() { printf '\e[?1000h\e[?1006h'; }
-mouse_off() { printf '\e[?1006l\e[?1000l'; }
+mouse_on() {
+  stty -echo 2>/dev/null || true
+  printf '\e[?1003h\e[?1006h'
+}
+mouse_off() {
+  printf '\e[?1006l\e[?1003l'
+  stty echo 2>/dev/null || true
+}
 
 # choose "Заголовок" вариант...  -> результат в CHOICE, 1 = назад
 # Стрелки или колесо — выбор, Enter или клик — подтвердить, q / ← — назад
@@ -539,8 +545,12 @@ choose() {
     return 1
   fi
   local items=("$@")
+  local drawn=-1
+  clear 2>/dev/null || true
   while true; do
-    clear 2>/dev/null || true
+   if [ "$cur" -ne "$drawn" ]; then
+    drawn=$cur
+    printf '\e[H'
     echo "$header"
     echo
     for i in "${!items[@]}"; do
@@ -553,6 +563,7 @@ choose() {
     echo
     echo "↑/↓/колесо — выбор, Enter/клик — ОК, ←/q — назад"
     mouse_on
+   fi
 
     IFS= read -rsn1 key || { mouse_off; exit 0; }
     if [ "$key" = $'\e' ]; then
@@ -570,6 +581,13 @@ choose() {
       done
       IFS=';' read -r btn x y <<<"${ev%[Mm]}"
       case "$btn" in
+      32 | 35) # движение мыши: подсветить пункт под курсором
+        row=$((y - 3))
+        if [ "$row" -ge 0 ] && [ "$row" -lt "${#items[@]}" ]; then
+          cur=$row
+        fi
+        continue
+        ;;
       64) key=$'\e[A' ;;
       65) key=$'\e[B' ;;
       0)
