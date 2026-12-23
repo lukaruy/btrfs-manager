@@ -42,7 +42,25 @@ find_btrfs_disk() {
   exit 1
 }
 
-OS_LABEL="CachyOS"
+OS_LABEL="Linux"
+LABEL_RE="CachyOS|Arch Linux" # названия, по которым узнаём свои записи
+
+# Название системы берётся из os-release базового подтома @
+set_os_label() {
+  local file id="" name=""
+  for file in "$MNT/@/etc/os-release" "$MNT/@/usr/lib/os-release"; do
+    [ -f "$file" ] || continue
+    id=$(sed -n 's/^ID=//p' "$file" | tr -d "\"'")
+    name=$(sed -n 's/^NAME=//p' "$file" | tr -cd 'A-Za-z0-9 ._+!-')
+    break
+  done
+  case "$id" in
+  cachyos) OS_LABEL="CachyOS" ;; # как в прежних записях
+  *) OS_LABEL="${name:-Linux}" ;;
+  esac
+  LABEL_RE="CachyOS|Arch Linux|$(printf '%s' "$OS_LABEL" | sed 's/[.+]/\\&/g')"
+}
+
 mount_root() {
   [ -z "$DISK" ] && find_btrfs_disk
   sudo mkdir -p "$MNT"
@@ -50,9 +68,7 @@ mount_root() {
     sudo mount -o subvolid=5 "$DISK" "$MNT"
   fi
 
-  if grep -qx "ID=arch" "$MNT/@/etc/os-release" "$MNT/@/usr/lib/os-release" 2>/dev/null; then
-    OS_LABEL="Arch Linux"
-  fi
+  set_os_label
 
   if [ -f "$MNT/@/etc/fstab" ]; then
     UUID=$(awk '$2=="/"{sub(/UUID=/,"",$1); print $1}' "$MNT/@/etc/fstab")
@@ -288,9 +304,9 @@ remove_limine_entry() {
 
   sudo cp "$conf" "${conf}.bak"
 
-  sudo python3 - "$conf" "$env" <<'PY'
+  sudo python3 - "$conf" "$env" "$LABEL_RE" <<'PY'
 import re, sys
-conf, env = sys.argv[1:]
+conf, env, labels = sys.argv[1:]
 mine = re.compile(r'rootflags=(?:\S*,)?subvol=/?@' + re.escape(env) + r'(?=[ ,]|$)', re.M)
 chunks = [[]]
 for line in open(conf):
@@ -299,7 +315,7 @@ for line in open(conf):
     chunks[-1].append(line)
 with open(conf, 'w') as f:
     for c in chunks:
-        ours = c and re.match(r'\s*//(CachyOS|Arch Linux) \(', c[0])
+        ours = c and re.match(r'\s*//(?:' + labels + r') \(', c[0])
         if not (ours and mine.search(''.join(c))):
             f.writelines(c)
 PY
@@ -384,7 +400,7 @@ rebuild_systemd_boot_entries() {
     title=""
     f="$entries_dir/cachyos-${env}.conf"
     if sudo test -f "$f"; then
-      title=$(sudo sed -n -E 's/^title (CachyOS|Arch Linux) \((.*)\)$/\2/p' "$f")
+      title=$(sudo sed -n -E "s/^title ($LABEL_RE) \\((.*)\\)$/\\2/p" "$f")
     fi
     if [ -z "$title" ]; then
       title="$env"
@@ -410,8 +426,8 @@ rebuild_limine_entries() {
   for env in $(get_all_envs); do
     [ -f "$MNT/@$env/etc/fstab" ] || continue
 
-    title=$(sudo awk -v re="rootflags=([^ ]*,)?subvol=/?@${env}([ ,]|$)" '
-      /^[[:space:]]*\/\/(CachyOS|Arch Linux) \(/ { t = $0; sub(/^[^(]*\(/, "", t); sub(/\)[[:space:]]*$/, "", t); next }
+    title=$(sudo awk -v head="^[[:space:]]*//($LABEL_RE) [(]" -v re="rootflags=([^ ]*,)?subvol=/?@${env}([ ,]|$)" '
+      $0 ~ head { t = $0; sub(/^[^(]*\(/, "", t); sub(/\)[[:space:]]*$/, "", t); next }
       /^[[:space:]]*\// { t = "" }
       t != "" && $0 ~ re { print t; exit }
     ' "$conf")
