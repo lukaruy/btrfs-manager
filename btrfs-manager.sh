@@ -1,13 +1,12 @@
 #!/bin/bash
 set -e
 
-setfont cyr-sun16
-
 MNT="/mnt/btrfs_admin"
 EFI_MNT="/mnt/efi_admin"
 
 BASE_ENVS=(
   "angelos:AngelOS"
+  "gaming:Gaming"
 )
 
 ISOLATED_SYS_SUBVOLS=("root")
@@ -42,11 +41,16 @@ find_btrfs_disk() {
   exit 1
 }
 
+OS_LABEL="CachyOS"
 mount_root() {
   [ -z "$DISK" ] && find_btrfs_disk
   sudo mkdir -p "$MNT"
   if ! mountpoint -q "$MNT"; then
     sudo mount -o subvolid=5 "$DISK" "$MNT"
+  fi
+
+  if grep -qx "ID=arch" "$MNT/@/etc/os-release" "$MNT/@/usr/lib/os-release" 2>/dev/null; then
+    OS_LABEL="Arch Linux"
   fi
 
   if [ -f "$MNT/@/etc/fstab" ]; then
@@ -101,7 +105,7 @@ get_efi_dir() {
 detect_bootloader() {
   local efi_dir
   efi_dir=$(get_efi_dir)
-  if sudo test -f "$efi_dir/limine.conf" || sudo test -f "$efi_dir/limine/limine.conf"; then
+  if sudo test -f "$(get_limine_conf)"; then
     BOOTLOADER="limine"
   elif sudo test -d "$efi_dir/loader/entries"; then
     BOOTLOADER="systemd-boot"
@@ -112,13 +116,15 @@ detect_bootloader() {
 }
 
 get_limine_conf() {
-  local efi_dir
+  local efi_dir path
   efi_dir=$(get_efi_dir)
-  if sudo test -f "$efi_dir/limine/limine.conf"; then
-    echo "$efi_dir/limine/limine.conf"
-  else
-    echo "$efi_dir/limine.conf"
-  fi
+  for path in limine.conf limine/limine.conf EFI/limine/limine.conf EFI/arch-limine/limine.conf EFI/BOOT/limine.conf; do
+    if sudo test -f "$efi_dir/$path"; then
+      echo "$efi_dir/$path"
+      return
+    fi
+  done
+  echo "$efi_dir/limine.conf"
 }
 
 ensure_data_subvol() {
@@ -159,18 +165,18 @@ update_env_fstab() {
     $1 ~ /^UUID=/ && ($2 == "/" || $2 == "/home" || $2 == "/root" || $2 == "/srv" || $2 == "/var/tmp" || $2 == "/var/log" || $2 == "/var/cache" || $2 == "/data") {
         $1 = "UUID=" uuid
     }
-    $2 == "/"        { sub(/subvol=\/@[^,]*/, "subvol=/@" e) }
-    $2 == "/home"    { sub(/subvol=\/@[^,]*/, "subvol=/@home_" e) }
-    $2 == "/root"    { if (index(iso, " root ")) sub(/subvol=\/@[^,]*/, "subvol=/@root_" e); else sub(/subvol=\/@[^,]*/, "subvol=/@root") }
-    $2 == "/srv"     { if (index(iso, " srv "))  sub(/subvol=\/@[^,]*/, "subvol=/@srv_" e);  else sub(/subvol=\/@[^,]*/, "subvol=/@srv") }
-    $2 == "/var/tmp" { if (index(iso, " tmp "))  sub(/subvol=\/@[^,]*/, "subvol=/@tmp_" e);  else sub(/subvol=\/@[^,]*/, "subvol=/@tmp") }
-    $2 == "/var/log" { if (index(iso, " log "))  sub(/subvol=\/@[^,]*/, "subvol=/@log_" e);  else sub(/subvol=\/@[^,]*/, "subvol=/@log") }
+    $2 == "/"        { sub(/subvol=\/?@[^,]*/, "subvol=/@" e) }
+    $2 == "/home"    { sub(/subvol=\/?@[^,]*/, "subvol=/@home_" e) }
+    $2 == "/root"    { if (index(iso, " root ")) sub(/subvol=\/?@[^,]*/, "subvol=/@root_" e); else sub(/subvol=\/?@[^,]*/, "subvol=/@root") }
+    $2 == "/srv"     { if (index(iso, " srv "))  sub(/subvol=\/?@[^,]*/, "subvol=/@srv_" e);  else sub(/subvol=\/?@[^,]*/, "subvol=/@srv") }
+    $2 == "/var/tmp" { if (index(iso, " tmp "))  sub(/subvol=\/?@[^,]*/, "subvol=/@tmp_" e);  else sub(/subvol=\/?@[^,]*/, "subvol=/@tmp") }
+    $2 == "/var/log" { if (index(iso, " log "))  sub(/subvol=\/?@[^,]*/, "subvol=/@log_" e);  else sub(/subvol=\/?@[^,]*/, "subvol=/@log") }
     { print }
     ' "$fstab" | sudo tee "${fstab}.tmp" >/dev/null
   sudo mv "${fstab}.tmp" "$fstab"
 
   sudo mkdir -p "$MNT/@$env/data"
-  if ! grep -q "subvol=/@data" "$fstab"; then
+  if ! grep -qE "subvol=/?@data" "$fstab"; then
     echo "UUID=$UUID  /data  btrfs  subvol=/@data,defaults,noatime,compress=zstd  0 0" | sudo tee -a "$fstab" >/dev/null
   fi
 }
@@ -230,59 +236,48 @@ add_limine_entry() {
   local conf
   conf=$(get_limine_conf)
 
-  if sudo grep -qE "rootflags=subvol=/@$env([ ,]|$)" "$conf"; then
+  if sudo grep -qE "rootflags=([^ ]*,)?subvol=/?@$env([ ,]|$)" "$conf"; then
     echo "Запись для @$env уже есть в $conf"
     return
   fi
 
   sudo cp "$conf" "${conf}.bak"
 
-  sudo python3 -c "
-with open('$conf', 'r') as f:
-    text = f.read()
+  sudo python3 - "$conf" "$env" "$title" "$OS_LABEL" <<'PY'
+import re, sys
+conf, env, title, label = sys.argv[1:]
+text = open(conf).read()
+base = re.compile(r'(rootflags=(?:\S*,)?subvol=)/?@(?=[ ,]|$)', re.M)
 
-lines = []
-in_block = False
+# делим конфиг на блоки по заголовкам, шаблон - первый блок основной системы
+blocks = [[]]
 for line in text.splitlines():
-    if line.strip() == '//linux-cachyos':
-        in_block = True
-        continue
-    if in_block:
-        if line.strip() == '' or line.strip().startswith('//') or line.strip().startswith('/+'):
-            break
-        if any(line.strip().startswith(k) for k in ('protocol:', 'module_path:', 'path:', 'cmdline:')):
-            clean_line = line.strip()
-            if ('module_path:' in clean_line or 'path:' in clean_line) and '#' in clean_line:
-                clean_line = clean_line.split('#')[0]
-            lines.append('        ' + clean_line)
+    s = line.strip()
+    if s.startswith('/'):
+        blocks.append([])
+    elif s and not s.startswith('#'):
+        blocks[-1].append(s)
+body = next((b for b in blocks[1:] if any(base.search(l) for l in b)), None)
+if body is None:
+    sys.exit('Ошибка: в limine.conf нет записи с rootflags=subvol=/@, запись не добавлена')
 
-block = '\n'.join(lines).replace('rootflags=subvol=/@', 'rootflags=subvol=/@$env')
-if not lines:
-    raise SystemExit('Ошибка: блок //linux-cachyos не найден в limine.conf, запись не добавлена')
+out = []
+for l in body:
+    if l.startswith(('path:', 'kernel_path:', 'module_path:')):
+        l = l.split('#')[0]
+    out.append('        ' + base.sub(lambda m: m.group(1) + '/@' + env, l))
+entry = f'    //{label} ({title})\n' + '\n'.join(out) + '\n\n'
 
-new_entry = f'    //CachyOS ($title)\n{block}\n\n'
-
-if '/+4 Environments' in text:
-    if '/+Other systems and bootloaders' in text:
-        text = text.replace('/+Other systems and bootloaders', new_entry + '/+Other systems and bootloaders', 1)
-    else:
-        text += '\n' + new_entry
-elif '/+Environments' in text:
-    if '/+Other systems and bootloaders' in text:
-        text = text.replace('/+Other systems and bootloaders', new_entry + '/+Other systems and bootloaders', 1)
-    else:
-        text += '\n' + new_entry
+m = re.search(r'^/\+(?:4 )?Environments[ \t]*\n', text, re.M)
+if m:
+    text = text[:m.end()] + entry + text[m.end():]
+elif '/+Other systems and bootloaders' in text:
+    text = text.replace('/+Other systems and bootloaders', '/+Environments\n' + entry + '/+Other systems and bootloaders', 1)
 else:
-    section = '/+4 Environments\n' + new_entry
-    if '/+Other systems and bootloaders' in text:
-        text = text.replace('/+Other systems and bootloaders', section + '/+Other systems and bootloaders', 1)
-    else:
-        text += '\n' + section
-
-with open('$conf', 'w') as f:
-    f.write(text)
-"
-  echo "Пункт 'CachyOS ($title)' добавлен в $conf"
+    text = text.rstrip('\n') + '\n\n/+Environments\n' + entry
+open(conf, 'w').write(text)
+PY
+  echo "Пункт '$OS_LABEL ($title)' добавлен в $conf"
 }
 
 remove_limine_entry() {
@@ -292,30 +287,21 @@ remove_limine_entry() {
 
   sudo cp "$conf" "${conf}.bak"
 
-  sudo python3 -c "
-with open('$conf', 'r') as f:
-    lines = f.readlines()
-
-out = []
-skip = False
-for i, line in enumerate(lines):
-    if line.strip().startswith('//CachyOS ('):
-        block_text = ''.join(lines[i:i+7])
-        if __import__('re').search(r'rootflags=subvol=/@${env}(?=[ ,]|$)', block_text, 8):
-            skip = True
-            continue
-    if skip:
-        if line.strip() == '' or line.strip().startswith('//') or line.strip().startswith('/+'):
-            skip = False
-            if line.strip() == '':
-                continue
-        else:
-            continue
-    out.append(line)
-
-with open('$conf', 'w') as f:
-    f.writelines(out)
-"
+  sudo python3 - "$conf" "$env" <<'PY'
+import re, sys
+conf, env = sys.argv[1:]
+mine = re.compile(r'rootflags=(?:\S*,)?subvol=/?@' + re.escape(env) + r'(?=[ ,]|$)', re.M)
+chunks = [[]]
+for line in open(conf):
+    if line.strip().startswith('/'):
+        chunks.append([])
+    chunks[-1].append(line)
+with open(conf, 'w') as f:
+    for c in chunks:
+        ours = c and re.match(r'\s*//(CachyOS|Arch Linux) \(', c[0])
+        if not (ours and mine.search(''.join(c))):
+            f.writelines(c)
+PY
   echo "Запись для @$env удалена из $conf"
 }
 
@@ -335,7 +321,7 @@ add_systemd_boot_entry() {
   local base_entry=""
   local f
   for f in $(sudo find "$entries_dir" -maxdepth 1 -name '*.conf' | sort); do
-    if sudo grep -qE "rootflags=subvol=/@([ ,]|$)" "$f"; then
+    if sudo grep -qE "rootflags=([^ ]*,)?subvol=/?@([ ,]|$)" "$f"; then
       base_entry="$f"
       break
     fi
@@ -350,12 +336,12 @@ add_systemd_boot_entry() {
   local safe_title
   safe_title=$(printf '%s' "$title" | sed 's/[\\&#]/\\&/g')
   sudo cp "$base_entry" "$target_file"
-  if ! sudo sed -i -E "s#^title .*#title CachyOS ($safe_title)#; s#rootflags=subvol=/@([ ,]|$)#rootflags=subvol=/@${env}\1#g" "$target_file"; then
+  if ! sudo sed -i -E "s#^title .*#title $OS_LABEL ($safe_title)#; s#(rootflags=([^ ]*,)?subvol=)/?@([ ,]|$)#\1/@${env}\3#g" "$target_file"; then
     sudo rm -f "$target_file"
     echo "Ошибка: не удалось создать запись для @$env"
     exit 1
   fi
-  echo "Запись 'CachyOS ($title)' создана в $target_file"
+  echo "Запись '$OS_LABEL ($title)' создана в $target_file"
 }
 
 remove_systemd_boot_entry() {
@@ -371,7 +357,7 @@ remove_systemd_boot_entry() {
   else
     local f
     for f in $(sudo find "$entries_dir" -maxdepth 1 -name '*.conf' | sort); do
-      if sudo grep -qE "rootflags=subvol=/@${env}([ ,]|$)" "$f"; then
+      if sudo grep -qE "rootflags=([^ ]*,)?subvol=/?@${env}([ ,]|$)" "$f"; then
         sudo rm -f "$f"
         echo "Файл записи $f удалён."
       fi
@@ -384,7 +370,7 @@ rebuild_systemd_boot_entries() {
   entries_dir="$(get_efi_dir)/loader/entries"
 
   # Без базовой записи восстановить нечего: проверяем до удаления
-  if ! sudo grep -rqE "rootflags=subvol=/@([ ,]|$)" "$entries_dir"; then
+  if ! sudo grep -rqE "rootflags=([^ ]*,)?subvol=/?@([ ,]|$)" "$entries_dir"; then
     echo "Ошибка: базовая запись с rootflags=subvol=/@ не найдена в $entries_dir. Ничего не удалено."
     exit 1
   fi
@@ -397,7 +383,7 @@ rebuild_systemd_boot_entries() {
     title=""
     f="$entries_dir/cachyos-${env}.conf"
     if sudo test -f "$f"; then
-      title=$(sudo sed -n -E 's/^title CachyOS \((.*)\)$/\1/p' "$f")
+      title=$(sudo sed -n -E 's/^title (CachyOS|Arch Linux) \((.*)\)$/\2/p' "$f")
     fi
     if [ -z "$title" ]; then
       title="$env"
@@ -415,17 +401,17 @@ rebuild_limine_entries() {
   local conf env item title
   conf=$(get_limine_conf)
 
-  if ! sudo grep -qE "^[[:space:]]*//linux-cachyos[[:space:]]*$" "$conf"; then
-    echo "Ошибка: блок //linux-cachyos не найден в $conf. Ничего не изменено."
+  if ! sudo grep -qE "rootflags=([^ ]*,)?subvol=/?@([ ,]|$)" "$conf"; then
+    echo "Ошибка: запись с rootflags=subvol=/@ не найдена в $conf. Ничего не изменено."
     exit 1
   fi
 
   for env in $(get_all_envs); do
     [ -f "$MNT/@$env/etc/fstab" ] || continue
 
-    title=$(sudo awk -v re="rootflags=subvol=/@${env}([ ,]|$)" '
-      /^[[:space:]]*\/\/CachyOS \(/ { t = $0; sub(/^[^(]*\(/, "", t); sub(/\)[[:space:]]*$/, "", t); next }
-      /^[[:space:]]*\/(\/|\+)/ { t = "" }
+    title=$(sudo awk -v re="rootflags=([^ ]*,)?subvol=/?@${env}([ ,]|$)" '
+      /^[[:space:]]*\/\/(CachyOS|Arch Linux) \(/ { t = $0; sub(/^[^(]*\(/, "", t); sub(/\)[[:space:]]*$/, "", t); next }
+      /^[[:space:]]*\// { t = "" }
       t != "" && $0 ~ re { print t; exit }
     ' "$conf")
     if [ -z "$title" ]; then

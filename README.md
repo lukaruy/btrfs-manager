@@ -148,8 +148,8 @@ bash btrfs-manager.sh sync --rebuild-only
 
 ## Работа с загрузчиком
 
-- **Limine.** Шаблоном служит блок `//linux-cachyos` в `limine.conf`: из него копируются строки `protocol`, `module_path`, `path`, `cmdline`, а `rootflags=subvol=/@` заменяется на `rootflags=subvol=/@<env>`. Новый пункт попадает в секцию `/+4 Environments` (или `/+Environments`) перед `/+Other systems and bootloaders`; если секции нет, она создаётся. Перед каждым изменением делается резервная копия `limine.conf.bak`.
-- **systemd-boot.** Берётся первая запись в `loader/entries` с `rootflags=subvol=/@`, копируется в `cachyos-<env>.conf`, в ней меняются `title` и `rootflags`.
+- **Limine.** Шаблоном служит первая запись с `rootflags=subvol=/@` (или `subvol=@`). Она копируется в раздел `/+Environments`. Перед изменением делается копия `limine.conf.bak`.
+- **systemd-boot.** Первая запись с `rootflags=subvol=/@` (или `subvol=@`) копируется в `cachyos-<env>.conf`, в ней меняются `title` и `rootflags`. На Arch пункты называются «Arch Linux (…)», имя файла остаётся прежним.
 - Если `/boot` не смонтирован как отдельный раздел, EFI-раздел временно монтируется в `EFI_MNT`.
 - После `sync` для Limine из путей удаляются суффиксы `#<хеш>`.
 
