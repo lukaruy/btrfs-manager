@@ -535,6 +535,13 @@ mouse_off() {
   stty echo 2>/dev/null || true
 }
 
+# center "текст" ширина_экрана [атрибут]: строка по центру, остаток строки очищается
+center() {
+  local pad=$((($2 - ${#1}) / 2))
+  [ "$pad" -lt 0 ] && pad=0
+  printf '%*s\e[%sm%s\e[0m\e[K\n' "$pad" "" "${3:-0}" "$1"
+}
+
 # choose "Заголовок" вариант...  -> результат в CHOICE, 1 = назад
 # Стрелки или колесо — выбор, Enter или клик — подтвердить, q / ← — назад
 choose() {
@@ -545,23 +552,44 @@ choose() {
     return 1
   fi
   local items=("$@")
-  local drawn=-1
+  local drawn=-1 top=0
   clear 2>/dev/null || true
   while true; do
    if [ "$cur" -ne "$drawn" ]; then
     drawn=$cur
+    local rows="" cols="" hint width=0 n item line
+    read -r rows cols < <(stty size 2>/dev/null) || true
+    rows=${rows:-24}
+    cols=${cols:-80}
+    hint="↑/↓/колесо — выбор, Enter/клик — ОК, ←/q — назад"
+
+    # ширина полосы выделения — по самому длинному пункту
+    for item in "${items[@]}"; do
+      [ "${#item}" -gt "$width" ] && width=${#item}
+    done
+    width=$((width + 6))
+
+    # отступ сверху (меню: заголовок, пустая, пункты, пустая, подсказка)
+    top=$(((rows - ${#items[@]} - 5) / 2))
+    [ "$top" -lt 0 ] && top=0
+
     printf '\e[H'
-    echo "$header"
-    echo
+    for ((n = 0; n < top; n++)); do printf '\e[K\n'; done
+    center "$header" "$cols"
+    printf '\e[K\n'
     for i in "${!items[@]}"; do
+      item="${items[$i]}"
+      n=$(((width - ${#item}) / 2))
+      printf -v line '%*s%s%*s' "$n" "" "$item" "$((width - ${#item} - n))" ""
       if [ "$i" -eq "$cur" ]; then
-        printf ' \e[7m> %s \e[0m\n' "${items[$i]}"
+        center "> ${line:2}" "$cols" 7
       else
-        printf '   %s\n' "${items[$i]}"
+        center "$line" "$cols"
       fi
     done
-    echo
-    echo "↑/↓/колесо — выбор, Enter/клик — ОК, ←/q — назад"
+    printf '\e[K\n'
+    center "$hint" "$cols"
+    printf '\e[J'
     mouse_on
    fi
 
@@ -582,7 +610,7 @@ choose() {
       IFS=';' read -r btn x y <<<"${ev%[Mm]}"
       case "$btn" in
       32 | 35) # движение мыши: подсветить пункт под курсором
-        row=$((y - 3))
+        row=$((y - 3 - top))
         if [ "$row" -ge 0 ] && [ "$row" -lt "${#items[@]}" ]; then
           cur=$row
         fi
@@ -592,7 +620,7 @@ choose() {
       65) key=$'\e[B' ;;
       0)
         # строки: 1 — заголовок, 2 — пустая, с 3-й — пункты
-        row=$((y - 3))
+        row=$((y - 3 - top))
         if [[ "$ev" == *m ]] && [ "$row" -ge 0 ] && [ "$row" -lt "${#items[@]}" ]; then
           cur=$row
           key=""
