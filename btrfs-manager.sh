@@ -579,10 +579,10 @@ choose() {
     printf '\e[K\n'
     for i in "${!items[@]}"; do
       item="${items[$i]}"
-      n=$(((width - ${#item}) / 2))
-      printf -v line '%*s%s%*s' "$n" "" "$item" "$((width - ${#item} - n))" ""
+      # текст по левому краю, сам блок — по центру экрана
+      printf -v line '   %s%*s' "$item" "$((width - ${#item} - 3))" ""
       if [ "$i" -eq "$cur" ]; then
-        center "> ${line:2}" "$cols" 7
+        center " > ${line:3}" "$cols" 7
       else
         center "$line" "$cols"
       fi
