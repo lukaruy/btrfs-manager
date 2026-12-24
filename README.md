@@ -61,7 +61,7 @@ BTRFS (subvolid=5)
 
 ```bash
 BASE_ENVS=(
-  "angelos:AngelOS"
+  "plasma:KDE Plasma"
   "gaming:Gaming"
 )
 ISOLATED_SYS_SUBVOLS=("root")
