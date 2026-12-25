@@ -1,8 +1,6 @@
 #!/bin/bash
 set -e
 
-setfont cyr-sun16
-
 MNT="/mnt/btrfs_admin"
 EFI_MNT="/mnt/efi_admin"
 TOP_MNT="/mnt/btrfs_top" # ручное монтирование subvolid=5, не снимается при выходе
