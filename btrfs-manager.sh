@@ -5,6 +5,7 @@ setfont cyr-sun16
 
 MNT="/mnt/btrfs_admin"
 EFI_MNT="/mnt/efi_admin"
+TOP_MNT="/mnt/btrfs_top" # ручное монтирование subvolid=5, не снимается при выходе
 
 BASE_ENVS=(
   "angelos:AngelOS"
@@ -745,9 +746,38 @@ menu_restore() {
   run_cmd restore "$snap" "$CHOICE"
 }
 
+mount_top() {
+  if mountpoint -q "$TOP_MNT"; then
+    echo "Уже смонтировано: $TOP_MNT"
+    return
+  fi
+  if [ -z "$DISK" ]; then
+    find_btrfs_disk
+  fi
+  sudo mkdir -p "$TOP_MNT"
+  sudo mount -o ro,subvolid=5 "$DISK" "$TOP_MNT"
+  echo "Смонтировано (только чтение): $TOP_MNT"
+  echo "Резервные копии: $TOP_MNT/@backups"
+}
+
+umount_top() {
+  if ! mountpoint -q "$TOP_MNT"; then
+    echo "Не смонтировано."
+    return
+  fi
+  if ! sudo umount "$TOP_MNT"; then
+    echo "Ошибка: закройте файлы и выйдите из $TOP_MNT, затем повторите."
+    exit 1
+  fi
+  sudo rmdir "$TOP_MNT"
+  echo "Размонтировано."
+}
+
 main_menu() {
   trap 'mouse_off; exit 130' INT TERM
   while true; do
+    local top_item="Смонтировать subvolid=5"
+    mountpoint -q "$TOP_MNT" && top_item="Размонтировать subvolid=5"
     choose "=== Менеджер BTRFS: CachyOS / Arch ===" \
       "Список окружений и снимков" \
       "Добавить окружение" \
@@ -762,6 +792,7 @@ main_menu() {
       "Исправить fstab" \
       "Пересобрать записи загрузчика" \
       "Исправить .snapshots" \
+      "$top_item" \
       "Выход" || exit 0
     case "$((CHOICE_IDX + 1))" in
     1) run_cmd list ;;
@@ -777,7 +808,14 @@ main_menu() {
     11) run_cmd fix-fstab ;;
     12) confirm "Записи загрузчика будут пересозданы. Продолжить?" && run_cmd rebuild-boot || true ;;
     13) run_cmd fix ;;
-    14) exit 0 ;;
+    14)
+      if mountpoint -q "$TOP_MNT"; then
+        run_cmd umount
+      else
+        run_cmd mount
+      fi
+      ;;
+    15) exit 0 ;;
     esac
   done
 }
@@ -1072,6 +1110,14 @@ sync)
   warn_sdboot_manage
   ;;
 
+mount)
+  mount_top
+  ;;
+
+umount)
+  umount_top
+  ;;
+
 *)
   echo "Команды управления мультизагрузкой CachyOS / Arch Linux:"
   echo "  bash $0 init                                - полная разметка (окружения, @data, @root и загрузчик)"
@@ -1085,6 +1131,7 @@ sync)
   echo "  bash $0 backup [имя|base]                   - снимок всех окружений или одного выбранного в @backups"
   echo "  bash $0 list                                - показать диски, загрузчик, окружения и снимки"
   echo "  bash $0 restore <ДАТА_СНИМКА> <имя|base>    - откатить выбранное окружение со всеми его подтомами"
+  echo "  bash $0 mount | umount                      - открыть/закрыть subvolid=5 в $TOP_MNT (только чтение)"
   echo "  bash $0 sync [--rebuild-only]       - обновить ядра/модули во всех окружениях и очистить Limine"
   ;;
 esac
