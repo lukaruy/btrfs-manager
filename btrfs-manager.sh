@@ -771,6 +771,46 @@ umount_top() {
   echo "Размонтировано."
 }
 
+# Разовая перезагрузка в выбранное окружение (только systemd-boot)
+reboot_into() {
+  local env="$1" dir entry="" f
+  mount_root
+  detect_bootloader
+  if [ "$BOOTLOADER" != "systemd-boot" ]; then
+    echo "Ошибка: быстрая перезагрузка работает только с systemd-boot."
+    exit 1
+  fi
+  dir="$(get_efi_dir)/loader/entries"
+
+  if [ "$env" = "base" ]; then
+    # сначала обычная запись CachyOS, потом любая другая видимая запись @
+    for f in "$dir/linux-cachyos.conf" $(sudo find "$dir" -maxdepth 1 -name '*.conf' | sort); do
+      sudo grep -qE "rootflags=([^ ]*,)?subvol=/?@([ ,]|$)" "$f" 2>/dev/null || continue
+      sudo grep -qE "^architecture " "$f" && continue
+      entry="$f"
+      break
+    done
+  elif sudo test -f "$dir/cachyos-${env}.conf"; then
+    entry="$dir/cachyos-${env}.conf"
+  fi
+
+  if [ -z "$entry" ]; then
+    echo "Ошибка: в загрузчике нет видимой записи для '$env'."
+    exit 1
+  fi
+  entry="${entry##*/}"
+  unmount_all
+  echo "Перезагрузка в $entry..."
+  sudo systemctl reboot --boot-loader-entry="$entry"
+}
+
+menu_reboot() {
+  load_lists
+  choose "В какое окружение перезагрузиться?" base "${ENVS[@]}" || return 0
+  confirm "Сохраните работу. Перезагрузиться в '$CHOICE' сейчас?" || return 0
+  run_cmd reboot "$CHOICE"
+}
+
 main_menu() {
   trap 'mouse_off; exit 130' INT TERM
   while true; do
@@ -791,6 +831,7 @@ main_menu() {
       "Пересобрать записи загрузчика" \
       "Исправить .snapshots" \
       "$top_item" \
+      "Перезагрузиться в окружение" \
       "Выход" || exit 0
     case "$((CHOICE_IDX + 1))" in
     1) run_cmd list ;;
@@ -813,7 +854,8 @@ main_menu() {
         run_cmd mount
       fi
       ;;
-    15) exit 0 ;;
+    15) menu_reboot ;;
+    16) exit 0 ;;
     esac
   done
 }
@@ -1108,6 +1150,14 @@ sync)
   warn_sdboot_manage
   ;;
 
+reboot)
+  if [ -z "$2" ]; then
+    echo "Использование: bash $0 reboot <имя|base>"
+    exit 1
+  fi
+  reboot_into "$2"
+  ;;
+
 mount)
   mount_top
   ;;
@@ -1129,6 +1179,7 @@ umount)
   echo "  bash $0 backup [имя|base]                   - снимок всех окружений или одного выбранного в @backups"
   echo "  bash $0 list                                - показать диски, загрузчик, окружения и снимки"
   echo "  bash $0 restore <ДАТА_СНИМКА> <имя|base>    - откатить выбранное окружение со всеми его подтомами"
+  echo "  bash $0 reboot <имя|base>                   - сразу перезагрузиться в окружение (systemd-boot)"
   echo "  bash $0 mount | umount                      - открыть/закрыть subvolid=5 в $TOP_MNT (только чтение)"
   echo "  bash $0 sync [--rebuild-only]       - обновить ядра/модули во всех окружениях и очистить Limine"
   ;;
