@@ -811,6 +811,36 @@ menu_reboot() {
   run_cmd reboot "$CHOICE"
 }
 
+delete_backup() {
+  local name="$1" dir sub
+  # только одно имя папки: без путей, чтобы не выйти за пределы @backups
+  if [ -z "$name" ] || [[ "$name" == */* || "$name" == .* ]]; then
+    echo "Ошибка: недопустимое имя снимка '$name'."
+    exit 1
+  fi
+  mount_root
+  dir="$MNT/@backups/$name"
+  if [ ! -d "$dir" ]; then
+    echo "Ошибка: снимок '$name' не найден."
+    exit 1
+  fi
+  for sub in "$dir"/@*; do
+    delete_subvol_recursive "$sub"
+  done
+  if ! sudo rmdir "$dir"; then
+    echo "Подтома удалены, но в $name остались другие файлы."
+    exit 1
+  fi
+  echo "Снимок $name удалён."
+}
+
+menu_delete_backup() {
+  load_lists
+  choose "Какой снимок удалить?" "${SNAPS[@]}" || return 0
+  confirm "Удалить снимок $CHOICE безвозвратно?" || return 0
+  run_cmd delete-backup "$CHOICE"
+}
+
 main_menu() {
   trap 'mouse_off; exit 130' INT TERM
   while true; do
@@ -832,6 +862,7 @@ main_menu() {
       "Исправить .snapshots" \
       "$top_item" \
       "Перезагрузиться в окружение" \
+      "Удалить резервный снимок" \
       "Выход" || exit 0
     case "$((CHOICE_IDX + 1))" in
     1) run_cmd list ;;
@@ -855,7 +886,8 @@ main_menu() {
       fi
       ;;
     15) menu_reboot ;;
-    16) exit 0 ;;
+    16) menu_delete_backup ;;
+    17) exit 0 ;;
     esac
   done
 }
@@ -1150,6 +1182,10 @@ sync)
   warn_sdboot_manage
   ;;
 
+delete-backup)
+  delete_backup "$2"
+  ;;
+
 reboot)
   if [ -z "$2" ]; then
     echo "Использование: bash $0 reboot <имя|base>"
@@ -1179,6 +1215,7 @@ umount)
   echo "  bash $0 backup [имя|base]                   - снимок всех окружений или одного выбранного в @backups"
   echo "  bash $0 list                                - показать диски, загрузчик, окружения и снимки"
   echo "  bash $0 restore <ДАТА_СНИМКА> <имя|base>    - откатить выбранное окружение со всеми его подтомами"
+  echo "  bash $0 delete-backup <СНИМОК>              - удалить резервный снимок"
   echo "  bash $0 reboot <имя|base>                   - сразу перезагрузиться в окружение (systemd-boot)"
   echo "  bash $0 mount | umount                      - открыть/закрыть subvolid=5 в $TOP_MNT (только чтение)"
   echo "  bash $0 sync [--rebuild-only]       - обновить ядра/модули во всех окружениях и очистить Limine"
